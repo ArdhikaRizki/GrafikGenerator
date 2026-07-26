@@ -5,6 +5,8 @@ import MonthPicker from './components/MonthPicker';
 import StackedBarChart from './components/StackedBarChart';
 import DonutChart from './components/DonutChart';
 import PrevalenceLineChart from './components/PrevalenceLineChart';
+import PrevalenceBarChart from './components/PrevalenceBarChart';
+import MonthlyTotalsBarChart from './components/MonthlyTotalsBarChart';
 import { parseExcelFile } from './utils/excelParser';
 import {
   aggregateByPosyandu,
@@ -17,11 +19,13 @@ import {
   extractMonthFromFilename,
   extractYearFromFilename,
   buildMonthKey,
+  formatMonthLabel,
 } from './utils/monthUtils';
 
 export default function App() {
   const [files, setFiles] = useState([]);
   const [allRecords, setAllRecords] = useState([]);
+  const [sasaranData, setSasaranData] = useState({});
   const [errors, setErrors] = useState([]);
   const [loading, setLoading] = useState(false);
   const [monthMap, setMonthMap] = useState({});
@@ -34,12 +38,17 @@ export default function App() {
       const newRecords = [];
       const newErrors = [];
       const newMonthMap = {};
+      const newSasaran = {};
 
       for (const file of newFiles) {
         try {
           const result = await parseExcelFile(file);
           result.records.forEach((r) => (r._source = file.name));
           newRecords.push(...result.records);
+
+          if (result.sasaran && Object.keys(result.sasaran).length > 0) {
+            newSasaran[file.name] = result.sasaran;
+          }
 
           const m = extractMonthFromFilename(file.name);
           const y = extractYearFromFilename(file.name);
@@ -62,6 +71,10 @@ export default function App() {
         setAllRecords((prev) => [...prev, ...newRecords]);
       }
 
+      if (Object.keys(newSasaran).length > 0) {
+        setSasaranData((prev) => ({ ...prev, ...newSasaran }));
+      }
+
       if (Object.keys(newMonthMap).length > 0) {
         setMonthMap((prev) => ({ ...prev, ...newMonthMap }));
       }
@@ -78,6 +91,11 @@ export default function App() {
   const handleRemove = useCallback((fileName) => {
     setFiles((prev) => prev.filter((f) => f.name !== fileName));
     setAllRecords((prev) => prev.filter((r) => r._source !== fileName));
+    setSasaranData((prev) => {
+      const next = { ...prev };
+      delete next[fileName];
+      return next;
+    });
     setMonthMap((prev) => {
       const next = { ...prev };
       delete next[fileName];
@@ -88,6 +106,7 @@ export default function App() {
   const handleClearAll = useCallback(() => {
     setFiles([]);
     setAllRecords([]);
+    setSasaranData({});
     setErrors([]);
     setMonthMap({});
   }, []);
@@ -113,9 +132,23 @@ export default function App() {
     return grouped;
   }, [allRecords, monthMap]);
 
+  const sasaranByMonth = useMemo(() => {
+    const grouped = {};
+    for (const [fileName, sasaranMap] of Object.entries(sasaranData)) {
+      const mapping = monthMap[fileName];
+      if (!mapping) continue;
+      const key = mapping.key;
+      if (!grouped[key]) grouped[key] = {};
+      for (const [posyandu, total] of Object.entries(sasaranMap)) {
+        grouped[key][posyandu] = (grouped[key][posyandu] || 0) + total;
+      }
+    }
+    return grouped;
+  }, [sasaranData, monthMap]);
+
   const prevalenceData = useMemo(
-    () => computePrevalenceByMonth(recordsByMonth, metrics),
-    [recordsByMonth, metrics],
+    () => computePrevalenceByMonth(recordsByMonth, metrics, sasaranByMonth),
+    [recordsByMonth, metrics, sasaranByMonth],
   );
 
   const hasPrevalenceData =
@@ -240,6 +273,31 @@ export default function App() {
                 color="#8B5CF6"
               />
             </div>
+
+            <div className="mt-6">
+              <PrevalenceBarChart
+                stuntingSeries={prevalenceData.stuntingSeries}
+                wastingSeries={prevalenceData.wastingSeries}
+                monthKeys={prevalenceData.monthKeys}
+              />
+            </div>
+
+            <div className="mt-6">
+              <MonthlyTotalsBarChart
+                stuntingSeries={prevalenceData.stuntingSeries}
+                wastingSeries={prevalenceData.wastingSeries}
+                monthKeys={prevalenceData.monthKeys}
+              />
+            </div>
+
+            <div className="mt-6">
+              <PrevalenceDebugTable
+                stuntingSeries={prevalenceData.stuntingSeries}
+                wastingSeries={prevalenceData.wastingSeries}
+                monthKeys={prevalenceData.monthKeys}
+                recordsByMonth={recordsByMonth}
+              />
+            </div>
           </div>
         )}
 
@@ -336,6 +394,121 @@ function DataTable({ data, metrics }) {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function PrevalenceDebugTable({ stuntingSeries, wastingSeries, monthKeys, recordsByMonth }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="mt-6">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-2 text-sm font-semibold text-gray-600 hover:text-gray-900 transition-colors"
+      >
+        <svg
+          className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`}
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth={2}
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+        </svg>
+        Verifikasi Perhitungan Prevalensi
+      </button>
+
+      {open && (
+        <div className="mt-4 space-y-6">
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-800">
+            <p className="font-semibold mb-1">Rumus Prevalensi:</p>
+            <p>
+              <code className="bg-amber-100 px-1.5 py-0.5 rounded">Prevalensi (%) = (Jumlah Kasus / Total Sasaran) x 100</code>
+            </p>
+            <p className="mt-2 text-xs text-amber-600">
+              <strong>Total Sasaran</strong> diambil dari sheet &quot;DAFTAR SASARAN&quot;, kolom &quot;Jumlah&quot; paling kanan.
+              <br />
+              <strong>Jumlah Kasus</strong> diambil dari sheet &quot;REKAP STATUS GIZI&quot;, kolom Stunting/Wasting.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th rowSpan={2} className="text-left py-2 px-3 font-semibold text-gray-700 border border-gray-200 align-bottom">
+                    Bulan
+                  </th>
+                  <th rowSpan={2} className="text-right py-2 px-3 font-semibold text-gray-700 border border-gray-200 align-bottom">
+                    Jumlah Record
+                  </th>
+                  <th colSpan={3} className="text-center py-2 px-3 font-semibold text-red-700 border border-gray-200 bg-red-50">
+                    Stunting
+                  </th>
+                  <th colSpan={3} className="text-center py-2 px-3 font-semibold text-orange-700 border border-gray-200 bg-orange-50">
+                    Wasting
+                  </th>
+                </tr>
+                <tr className="bg-gray-50">
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Kasus</th>
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Total Sasaran</th>
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Prevalensi</th>
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Kasus</th>
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Total Sasaran</th>
+                  <th className="text-right py-1.5 px-3 text-xs text-gray-500 border border-gray-200">Prevalensi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {monthKeys.map((mk, i) => {
+                  const st = stuntingSeries[i];
+                  const ws = wastingSeries[i];
+                  const count = (recordsByMonth[mk] || []).length;
+                  return (
+                    <tr key={mk} className="hover:bg-gray-50">
+                      <td className="py-2 px-3 font-medium text-gray-800 border border-gray-200">
+                        {formatMonthLabel(mk)}
+                      </td>
+                      <td className="text-right py-2 px-3 text-gray-600 tabular-nums border border-gray-200">
+                        {count}
+                      </td>
+                      <td className="text-right py-2 px-3 text-red-700 tabular-nums border border-gray-200 font-semibold">
+                        {st.total}
+                      </td>
+                      <td className="text-right py-2 px-3 text-gray-600 tabular-nums border border-gray-200">
+                        {st.balitaTotal}
+                      </td>
+                      <td className="text-right py-2 px-3 text-red-700 tabular-nums border border-gray-200 font-bold">
+                        {st.prevalence}%
+                      </td>
+                      <td className="text-right py-2 px-3 text-orange-700 tabular-nums border border-gray-200 font-semibold">
+                        {ws.total}
+                      </td>
+                      <td className="text-right py-2 px-3 text-gray-600 tabular-nums border border-gray-200">
+                        {ws.balitaTotal}
+                      </td>
+                      <td className="text-right py-2 px-3 text-orange-700 tabular-nums border border-gray-200 font-bold">
+                        {ws.prevalence}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-sm text-blue-800">
+            <p className="font-semibold mb-1">Cara verifikasi:</p>
+            <ol className="list-decimal ml-4 space-y-1 text-xs text-blue-700">
+              <li>Buka file Excel Anda</li>
+              <li>Sheet <strong>&quot;DAFTAR SASARAN&quot;</strong>: lihat kolom &quot;Jumlah&quot; paling kanan, jumlahkan semua baris Posyandu = <strong>Total Sasaran</strong></li>
+              <li>Sheet <strong>&quot;REKAP STATUS GIZI&quot;</strong>: jumlahkan kolom Stunting = <strong>Kasus Stunting</strong>, jumlahkan kolom Wasting/Gizi Buruk = <strong>Kasus Wasting</strong></li>
+              <li>Hitung: <code className="bg-blue-100 px-1 rounded">Prevalensi = (Kasus / Total Sasaran) x 100</code></li>
+              <li>Cocokkan angka di tabel verifikasi di atas</li>
+            </ol>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

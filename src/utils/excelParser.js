@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 
-const TARGET_SHEET = 'REKAP STATUS GIZI';
+const STATUS_SHEET = 'REKAP STATUS GIZI';
+const SASARAN_SHEET = 'DAFTAR SASARAN';
 
 export async function parseExcelFile(file) {
   return new Promise((resolve, reject) => {
@@ -11,29 +12,14 @@ export async function parseExcelFile(file) {
         const data = new Uint8Array(e.target.result);
         const workbook = XLSX.read(data, { type: 'array' });
 
-        const sheetName = workbook.SheetNames.find(
-          (name) => name.toUpperCase().trim() === TARGET_SHEET.toUpperCase().trim(),
-        );
+        const statusRecords = parseStatusSheet(workbook, file.name);
+        const sasaranMap = parseSasaranSheet(workbook, file.name);
 
-        if (!sheetName) {
-          reject(
-            new Error(
-              `Sheet "${TARGET_SHEET}" tidak ditemukan di file "${file.name}". Sheet tersedia: ${workbook.SheetNames.join(', ')}`,
-            ),
-          );
-          return;
-        }
-
-        const sheet = workbook.Sheets[sheetName];
-        const rawData = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
-
-        if (rawData.length < 2) {
-          reject(new Error(`Sheet "${TARGET_SHEET}" di file "${file.name}" kosong atau tidak memiliki data.`));
-          return;
-        }
-
-        const records = normalizeRows(rawData, file.name);
-        resolve({ fileName: file.name, records });
+        resolve({
+          fileName: file.name,
+          records: statusRecords,
+          sasaran: sasaranMap,
+        });
       } catch (err) {
         reject(new Error(`Gagal memproses file "${file.name}": ${err.message}`));
       }
@@ -44,10 +30,31 @@ export async function parseExcelFile(file) {
   });
 }
 
-function normalizeRows(rawData, fileName) {
-  const headerRowIndex = findHeaderRow(rawData);
+function parseStatusSheet(workbook, fileName) {
+  const sheetName = workbook.SheetNames.find(
+    (name) => name.toUpperCase().trim() === STATUS_SHEET.toUpperCase().trim(),
+  );
+
+  if (!sheetName) {
+    throw new Error(
+      `Sheet "${STATUS_SHEET}" tidak ditemukan. Sheet tersedia: ${workbook.SheetNames.join(', ')}`,
+    );
+  }
+
+  const sheet = workbook.Sheets[sheetName];
+  const rawData = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+  if (rawData.length < 2) {
+    throw new Error(`Sheet "${STATUS_SHEET}" kosong.`);
+  }
+
+  return normalizeStatusRows(rawData, fileName);
+}
+
+function normalizeStatusRows(rawData, fileName) {
+  const headerRowIndex = findHeaderRow(rawData, 'posyandu');
   if (headerRowIndex === -1) {
-    throw new Error('Tidak dapat menemukan baris header yang mengandung "Posyandu".');
+    throw new Error('Tidak dapat menemukan baris header yang mengandung "Posyandu" di sheet REKAP STATUS GIZI.');
   }
 
   const rawHeaders = rawData[headerRowIndex].map((h) => String(h).trim());
@@ -65,7 +72,7 @@ function normalizeRows(rawData, fileName) {
     throw new Error('Kolom "Posyandu" tidak ditemukan di header.');
   }
 
-  let metricMap = buildMetricMap(rawHeaders, posIndex, hasSubHeader, nextRow);
+  const metricMap = buildMetricMap(rawHeaders, posIndex, hasSubHeader, nextRow);
 
   const startRow = hasSubHeader ? headerRowIndex + 2 : headerRowIndex + 1;
   const records = [];
@@ -90,11 +97,127 @@ function normalizeRows(rawData, fileName) {
   return records;
 }
 
-function findHeaderRow(rawData) {
+function parseSasaranSheet(workbook, fileName) {
+  const sheetName = workbook.SheetNames.find(
+    (name) => name.toUpperCase().trim() === SASARAN_SHEET.toUpperCase().trim(),
+  );
+
+  if (!sheetName) {
+    console.warn(`Sheet "${SASARAN_SHEET}" tidak ditemukan di file "${fileName}".`);
+    return {};
+  }
+
+  const sheet = workbook.Sheets[sheetName];
+  const rawData = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+  if (rawData.length < 2) {
+    console.warn(`Sheet "${SASARAN_SHEET}" kosong di file "${fileName}".`);
+    return {};
+  }
+
+  return normalizeSasaranRows(rawData, fileName);
+}
+
+function normalizeSasaranRows(rawData, fileName) {
+  const headerRowIndex = findHeaderRow(rawData, 'posyandu');
+  if (headerRowIndex === -1) {
+    console.warn(`Header "Posyandu" tidak ditemukan di sheet DAFTAR SASARAN file "${fileName}".`);
+    return {};
+  }
+
+  const rawHeaders = rawData[headerRowIndex].map((h) => String(h).trim());
+  const nextRow = rawData[headerRowIndex + 1];
+  const nextRow2 = rawData[headerRowIndex + 2];
+
+  const posIndex = rawHeaders.findIndex((h) => h.toLowerCase().includes('posyandu'));
+  if (posIndex === -1) {
+    console.warn('Kolom "Posyandu" tidak ditemukan.');
+    return {};
+  }
+
+  let jumlahColIndex = -1;
+
+  for (let col = rawHeaders.length - 1; col > posIndex; col--) {
+    const h1 = rawHeaders[col].toLowerCase();
+    const h2 = nextRow ? String(nextRow[col] || '').trim().toLowerCase() : '';
+    const h3 = nextRow2 ? String(nextRow2[col] || '').trim().toLowerCase() : '';
+
+    if (h1.includes('jumlah') || h2.includes('jumlah') || h3.includes('jumlah')) {
+      jumlahColIndex = col;
+      break;
+    }
+  }
+
+  if (jumlahColIndex === -1) {
+    for (let col = rawHeaders.length - 1; col > posIndex; col--) {
+      const h1 = rawHeaders[col].toLowerCase();
+      const h2 = nextRow ? String(nextRow[col] || '').trim().toLowerCase() : '';
+      const h3 = nextRow2 ? String(nextRow2[col] || '').trim().toLowerCase() : '';
+
+      if (h1.includes('total') || h2.includes('total') || h3.includes('total')) {
+        jumlahColIndex = col;
+        break;
+      }
+    }
+  }
+
+  if (jumlahColIndex === -1) {
+    jumlahColIndex = rawHeaders.length - 1;
+    console.warn(`Kolom "Jumlah" tidak ditemukan, menggunakan kolom terakhir (index ${jumlahColIndex}).`);
+  }
+
+  const subHeaderRow = nextRow;
+  const subHeaderRow2 = nextRow2;
+  
+  const isGenderHeader = (s) => {
+    const lower = s.toLowerCase();
+    return lower === 'l' || lower === 'p' || lower === 'lp' || lower === 'laki-laki' || lower === 'perempuan' || lower === 'lk' || lower === 'pr' || lower === 'l+p' || lower === 'laki-laki+perempuan' || lower === 'lk+pr';
+  };
+
+  const hasGenderSubHeader =
+    (subHeaderRow && subHeaderRow.some((cell) => isGenderHeader(String(cell).trim()))) ||
+    (subHeaderRow2 && subHeaderRow2.some((cell) => isGenderHeader(String(cell).trim())));
+
+  let dataStartRow = headerRowIndex + 1;
+  if (hasGenderSubHeader) {
+    const genderRow = (subHeaderRow2 && subHeaderRow2.some((cell) => isGenderHeader(String(cell).trim()))) ? subHeaderRow2 : subHeaderRow;
+    dataStartRow = genderRow === subHeaderRow ? headerRowIndex + 2 : headerRowIndex + 3;
+    
+    const genderHeaders = genderRow.map((h) => String(h).trim());
+    let lpColIndex = -1;
+    for (let col = rawHeaders.length - 1; col > posIndex; col--) {
+      const sh = genderHeaders[col].toLowerCase();
+      if (sh === 'lp' || sh === 'l+p' || sh === 'laki-laki+perempuan' || sh === 'lk+pr') {
+        lpColIndex = col;
+        break;
+      }
+    }
+    if (lpColIndex !== -1) {
+      jumlahColIndex = lpColIndex;
+    }
+  }
+
+  const sasaranMap = {};
+
+  for (let i = dataStartRow; i < rawData.length; i++) {
+    const row = rawData[i];
+    if (!row || row.length === 0) continue;
+
+    const posyandu = String(row[posIndex] || '').trim();
+    if (!posyandu || posyandu.toLowerCase() === 'jumlah' || posyandu.toLowerCase() === 'total') continue;
+
+    const val = parseInt(row[jumlahColIndex], 10);
+    sasaranMap[posyandu] = isNaN(val) ? 0 : val;
+  }
+
+  return sasaranMap;
+}
+
+function findHeaderRow(rawData, keyword) {
   for (let i = 0; i < Math.min(rawData.length, 10); i++) {
     const row = rawData[i];
     if (!row) continue;
-    const found = row.some((cell) => String(cell).trim().toLowerCase().includes('posyandu'));
+    const found = row.some((cell) => String(cell).trim().toLowerCase().includes(keyword));
     if (found) return i;
   }
   return -1;

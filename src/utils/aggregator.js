@@ -10,7 +10,7 @@ export function aggregateByPosyandu(allRecords) {
     }
 
     for (const [metric, value] of Object.entries(record)) {
-      if (metric === 'Posyandu') continue;
+      if (metric === 'Posyandu' || metric === '_source') continue;
       grouped[key][metric] = (grouped[key][metric] || 0) + (value || 0);
     }
   }
@@ -20,7 +20,7 @@ export function aggregateByPosyandu(allRecords) {
 
 export function getMetricNames(aggregated) {
   if (!aggregated.length) return [];
-  const keys = Object.keys(aggregated[0]).filter((k) => k !== 'Posyandu');
+  const keys = Object.keys(aggregated[0]).filter((k) => k !== 'Posyandu' && k !== '_source');
   return keys;
 }
 
@@ -65,11 +65,9 @@ function findMetricKey(metrics, keywords) {
   return null;
 }
 
-export function computePrevalenceByMonth(recordsByMonth, allMetricNames) {
+export function computePrevalenceByMonth(recordsByMonth, allMetricNames, sasaranByMonth) {
   const stuntingKey = findMetricKey(allMetricNames, ['stunting', 'pendek', 'sangat pendek']);
   const wastingKey = findMetricKey(allMetricNames, ['wasting', 'gizi buruk', 'kurus', 'acute']);
-  const totalBalitaKey = findMetricKey(allMetricNames, ['jumlah balita', 'total balita', 'jumlah', 'total sasaran', 'sasaran']);
-  const normalKey = findMetricKey(allMetricNames, ['normal', 'baik', 'gizi baik']);
 
   const monthKeys = Object.keys(recordsByMonth).sort();
 
@@ -81,37 +79,35 @@ export function computePrevalenceByMonth(recordsByMonth, allMetricNames) {
 
     let stuntingTotal = 0;
     let wastingTotal = 0;
-    let balitaTotal = 0;
-    let normalTotal = 0;
 
     for (const r of records) {
       if (stuntingKey) stuntingTotal += r[stuntingKey] || 0;
       if (wastingKey) wastingTotal += r[wastingKey] || 0;
-      if (totalBalitaKey) balitaTotal += r[totalBalitaKey] || 0;
-      if (normalKey) normalTotal += r[normalKey] || 0;
+    }
 
-      if (!totalBalitaKey) {
-        for (const metric of allMetricNames) {
-          if (metric === stuntingKey || metric === wastingKey) continue;
-          balitaTotal += r[metric] || 0;
-        }
+    let balitaTotal = 0;
+    const sasaranMap = sasaranByMonth[mk];
+    if (sasaranMap) {
+      for (const posyandu of Object.keys(sasaranMap)) {
+        balitaTotal += sasaranMap[posyandu] || 0;
       }
     }
 
     if (balitaTotal === 0) {
-      balitaTotal = stuntingTotal + wastingTotal + normalTotal;
-      if (balitaTotal === 0) balitaTotal = 1;
+      balitaTotal = 1;
     }
 
     stuntingSeries.push({
       month: mk,
       total: stuntingTotal,
+      balitaTotal,
       prevalence: parseFloat(((stuntingTotal / balitaTotal) * 100).toFixed(2)),
     });
 
     wastingSeries.push({
       month: mk,
       total: wastingTotal,
+      balitaTotal,
       prevalence: parseFloat(((wastingTotal / balitaTotal) * 100).toFixed(2)),
     });
   }
